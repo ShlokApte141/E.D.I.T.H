@@ -21,6 +21,7 @@
 - **FS-1:** The system shall never return an unchecked `ALLOW` when a security component fails.
 - **FS-2:** When the ML classifier or NeMo Guardrails is unavailable or times out, the system shall return `ESCALATE` with a clear reason code.
 - **FS-3:** When Redis/Valkey or the audit log is unavailable, the system shall return HTTP `503 Service Unavailable`.
+- **FS-4 (Model Fallback):** If the primary local LLM (`qwen3.5:4b`) is unavailable or times out, the system may fall back to a configured secondary local LLM (`llama3.2:latest`) under the same guardrails and output inspection rules; if both fail, the system shall return `ESCALATE`.
 
 ## 3. Non-Functional Requirements
 - **NFR-1 (Cost):** The system shall run locally on Windows 11 with zero paid APIs or cloud services.
