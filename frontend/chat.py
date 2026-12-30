@@ -1,7 +1,9 @@
+import os
 import httpx
 import streamlit as st
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("EDITH_API_URL", "http://127.0.0.1:8000")
+API_KEY = os.getenv("EDITH_API_KEY", "dev-secret-change-me")
 
 # Safe, user-facing messages mapped by internal reason_code
 REFUSAL_MESSAGES = {
@@ -86,6 +88,7 @@ if prompt := st.chat_input("Message AI Assistant..."):
             try:
                 resp = httpx.post(
                     f"{API_URL}/v1/inspect",
+                    headers={"X-API-Key": API_KEY},
                     json={"source": "user_prompt", "content": prompt},
                     timeout=90.0,
                 )

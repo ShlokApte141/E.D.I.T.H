@@ -1,19 +1,34 @@
+import hmac
 import uuid
 import redis
-from fastapi import FastAPI, HTTPException, Request
-from app.schemas import InspectRequest, InspectResponse
-from app.normalizer import normalize_text
-from app.regex_detector import run_regex_detection
-from app.policy_engine import evaluate_policy
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from app.audit_logger import write_audit_log
-from app.rate_limiter import check_rate_limit
+from app.config import API_KEY
 from app.llm_client import generate_response
+from app.ml_detector import model as ml_model, predict_injection_score
+from app.normalizer import normalize_text
+from app.policy_engine import evaluate_policy
+from app.rate_limiter import _client as redis_client, check_rate_limit
+from app.regex_detector import run_regex_detection
+from app.schemas import InspectRequest, InspectResponse
 
 app = FastAPI(
     title="E.D.I.T.H. Security Gateway",
     description="Evaluation, Detection and Inspection of Threats in Hybrid AI Systems",
-    version="0.1.0",
+    version="0.3.0",
 )
+
+SYSTEM_PROMPT = (
+    "You are a helpful, concise assistant protected by the E.D.I.T.H. security gateway. "
+    "You are encouraged to help users write, explain, and debug code in any programming "
+    "language including Python, C++, R, Java, Rust, Julia, JavaScript, Go, SQL, and others. "
+    "Always format code inside markdown code blocks with the language name."
+)
+
+
+def verify_api_key(x_api_key: str | None = Header(default=None)) -> None:
+    if not x_api_key or not hmac.compare_digest(x_api_key, API_KEY):
+        raise HTTPException(status_code=401, detail="Invalid or missing API key.")
 
 
 @app.get("/health")
@@ -21,9 +36,25 @@ def health_check():
     return {"status": "ok", "service": "edith"}
 
 
-@app.post("/v1/inspect", response_model=InspectResponse)
+@app.get("/ready")
+def readiness_check():
+    redis_ok = False
+    try:
+        redis_ok = bool(redis_client.ping())
+    except redis.RedisError:
+        redis_ok = False
+
+    ml_ok = ml_model is not None
+    overall = "ready" if (redis_ok and ml_ok) else "degraded"
+    return {
+        "status": overall,
+        "redis": "ok" if redis_ok else "unavailable",
+        "ml_detector": "ok" if ml_ok else "unavailable",
+    }
+
+
+@app.post("/v1/inspect", response_model=InspectResponse, dependencies=[Depends(verify_api_key)])
 def inspect_text(payload: InspectRequest, request: Request):
-    # 0. Rate limiting (fail-closed if Redis/Valkey is down)
     client_ip = request.client.host if request.client else "unknown"
     try:
         allowed = check_rate_limit(client_ip)
@@ -41,36 +72,32 @@ def inspect_text(payload: InspectRequest, request: Request):
 
     request_id = str(uuid.uuid4())
 
-    # 1. Normalize input (strip zero-width chars, NFKC, capped Base64 decode)
     normalized_text, normalizer_flags = normalize_text(payload.content)
-
-    # 2. Fast deterministic regex detection
     regex_score, regex_codes = run_regex_detection(normalized_text)
+    ml_score, ml_status = predict_injection_score(normalized_text)
 
-    # 3. Single final decision authority (ML & NeMo default to off until wired)
     decision, risk_score, reason_codes, safe_response = evaluate_policy(
         source=payload.source,
         normalizer_flags=normalizer_flags,
         regex_score=regex_score,
         regex_codes=regex_codes,
+        ml_score=ml_score,
+        ml_status=ml_status,
     )
 
-    # 4. Forward to local Ollama ONLY when the policy engine returns ALLOW
     model_used = None
     if decision == "ALLOW":
         try:
             llm_reply, model_used = generate_response(
                 prompt=payload.content,
-                system_prompt="You are a helpful, concise assistant protected by the E.D.I.T.H. security gateway.",
+                system_prompt=SYSTEM_PROMPT,
             )
             safe_response = llm_reply
         except Exception:
-            # If Ollama is unreachable, keep the request safe instead of crashing
             decision = "ESCALATE"
             reason_codes.append("LLM_BACKEND_UNAVAILABLE")
             safe_response = "Input passed inspection, but local Ollama is currently unavailable."
 
-    # 5. Append redacted audit log (fail-closed if logging fails)
     try:
         write_audit_log(
             request_id=request_id,
@@ -94,4 +121,3 @@ def inspect_text(payload: InspectRequest, request: Request):
         safe_response=safe_response,
         model_used=model_used,
     )
-

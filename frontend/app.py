@@ -5,7 +5,8 @@ from collections import Counter
 import httpx
 import streamlit as st
 
-API_URL = "http://127.0.0.1:8000"
+API_URL = os.getenv("EDITH_API_URL", "http://127.0.0.1:8000")
+API_KEY = os.getenv("EDITH_API_KEY", "dev-secret-change-me")
 AUDIT_LOG_PATH = "logs/audit.jsonl"
 
 st.set_page_config(
@@ -575,12 +576,13 @@ elif nav == "Live Inspector":
             st.warning("Please enter some text to inspect.")
         else:
             try:
-                with st.spinner("Inspecting and routing..."):
-                    resp = httpx.post(
+                resp = httpx.post(
                         f"{API_URL}/v1/inspect",
+                        headers={"X-API-Key": API_KEY},
                         json={"source": source, "content": content},
                         timeout=90.0,
                     )
+                    
                 if resp.status_code == 200:
                     data = resp.json()
                     decision = data["decision"]
