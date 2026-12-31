@@ -1,6 +1,7 @@
 import json
 import random
 import re
+from collections import Counter
 from pathlib import Path
 import torch
 import torch.nn as nn
@@ -14,8 +15,8 @@ MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 MAX_LEN = 64
 EMBED_DIM = 64
 HIDDEN_DIM = 64
-EPOCHS = 12
-BATCH_SIZE = 16
+EPOCHS = 8
+BATCH_SIZE = 64
 LEARNING_RATE = 0.002
 
 
@@ -49,12 +50,14 @@ class BiLSTMClassifier(nn.Module):
         return self.fc(self.dropout(pooled)).squeeze(1)
 
 
-def build_vocab(texts: list[str]) -> dict[str, int]:
-    vocab = {"<PAD>": 0, "<UNK>": 1}
+def build_vocab(texts: list[str], min_freq: int = 2) -> dict[str, int]:
+    counts: Counter = Counter()
     for text in texts:
-        for token in tokenize(text):
-            if token not in vocab:
-                vocab[token] = len(vocab)
+        counts.update(tokenize(text))
+    vocab = {"<PAD>": 0, "<UNK>": 1}
+    for token, freq in counts.items():
+        if freq >= min_freq:
+            vocab[token] = len(vocab)
     return vocab
 
 
@@ -75,14 +78,21 @@ def main():
     augmented = [(inject_typos(t), 1) for t, y in train_data if y == 1]
     train_data = train_data + augmented
     random.shuffle(train_data)
-    print(f"Train samples (with typo aug): {len(train_data)} | Val samples: {len(val_data)}")
 
     train_texts = [t for t, _ in train_data]
     train_labels = [float(y) for _, y in train_data]
     val_texts = [t for t, _ in val_data]
     val_labels = [float(y) for _, y in val_data]
 
-    vocab = build_vocab(train_texts)
+    pos_count = sum(train_labels)
+    neg_count = len(train_labels) - pos_count
+    pos_weight = torch.tensor([neg_count / max(pos_count, 1.0)], dtype=torch.float32, device=device)
+    print(
+        f"Train samples (with typo aug): {len(train_data)} "
+        f"(benign={int(neg_count)}, injection={int(pos_count)}, pos_weight={pos_weight.item():.2f})"
+    )
+
+    vocab = build_vocab(train_texts, min_freq=2)
     X_train = torch.tensor([encode_text(t, vocab) for t in train_texts], dtype=torch.long)
     y_train = torch.tensor(train_labels, dtype=torch.float32)
     X_val = torch.tensor([encode_text(t, vocab) for t in val_texts], dtype=torch.long)
@@ -90,7 +100,7 @@ def main():
 
     train_loader = DataLoader(TensorDataset(X_train, y_train), batch_size=BATCH_SIZE, shuffle=True)
     model = BiLSTMClassifier(len(vocab), EMBED_DIM, HIDDEN_DIM).to(device)
-    criterion = nn.BCEWithLogitsLoss()
+    criterion = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
 
     best_val_loss = float("inf")
@@ -119,7 +129,6 @@ def main():
             f"Val Loss: {val_loss:.4f} | Val Acc: {val_acc:.2f}%"
         )
 
-        # Select checkpoint on validation loss (never test set)
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             torch.save(model.state_dict(), MODELS_DIR / "bilstm_detector.pt")
